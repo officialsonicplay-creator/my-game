@@ -1,0 +1,454 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bean Dash</title>
+<meta name="claude:search" content="Bean Dash is a pixel art party game where you play a little bean. Run for coins, play tag, infection, meteor dodge, coin grab or a cartoon murder mystery against bots, and walk around a mall to buy colors and hats. You can sign up and log in to keep your progress. It feels a bit like Gimkit.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&display=swap">
+<style>
+:root{--bg:#e9e4ff;--fg:#1b1430;--btn:#fff;--line:#1b1430;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1b1430;--fg:#f3efff;--btn:#32275a;--line:#9d8cff;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#1b1430;--fg:#f3efff;--btn:#32275a;--line:#9d8cff;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0)}
+body{margin:0;background:var(--bg);color:var(--fg);font:500 16px 'Pixelify Sans',monospace;text-align:center}
+main{max-width:720px;margin:auto;padding:8px}
+canvas{display:block;width:100%;box-sizing:border-box;image-rendering:pixelated;border:3px solid var(--line);touch-action:none}
+button,input{font:inherit;background:var(--btn);color:var(--fg);border:3px solid var(--line);padding:9px 13px;margin:4px}
+button{box-shadow:0 4px 0 var(--line);cursor:pointer;touch-action:manipulation;user-select:none}
+button:active{transform:translateY(4px);box-shadow:none}
+.big{padding:14px 20px;font-size:18px}
+body.play{overflow:hidden}
+body.play main{position:fixed;inset:0;max-width:none;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 0;background:#000}
+body.play canvas{height:100%;border:0}
+body.play #p{position:absolute;left:0;right:0;bottom:env(safe-area-inset-bottom,0);padding:6px;pointer-events:none;color:#fff;text-shadow:2px 2px #000}
+body.play #p>*{pointer-events:auto}
+body.play #p h2{margin:4px}
+body.play button{text-shadow:none}
+body.play .big{padding:10px 16px;font-size:16px}
+</style>
+<main><canvas id="c" width="320" height="180"></canvas><div id="p"></div></main>
+<script>
+const cv=document.getElementById('c'),X=cv.getContext('2d'),P=document.getElementById('p');
+const COL=[['Red','#e5484d',0],['Blue','#3e7bfa',40],['Lime','#4cc95f',40],['Pink','#ff7ac6',60],['Gold','#ffc53d',150],['Rainbow','rainbow',300]];
+const HAT=[['No hat',0],['Cap',30],['Party',50],['Headphones',80],['Crown',200]];
+const NAMES=['Pip','Mochi','Tofu','Nugget','Bloop','Waffle','Sprout'];
+const CS=20;let W=320,H=180,MW,MH,BL=[],BU=[],free,cam={x:0,y:0};
+const fresh=()=>({coins:50,own:['c0','h0'],c:0,h:0,friends:[],used:[],best:0});
+const guest=()=>{const g=fresh();try{Object.assign(g,JSON.parse(localStorage.getItem('beandash')||'{}'))}catch(e){}return g};
+let S=guest(),acct=null,db=null,uid=null,timer=0,busy=false,waiting=false,cloudDone=false;
+const cloud=(async()=>{try{if(!window.claude?.use)return;const u=await claude.use('user'),d=await claude.use('db'),id=u&&await u.id();if(d&&id){db=d;uid=id}}catch(e){}})().then(()=>cloudDone=true);
+const wait=ms=>new Promise(r=>setTimeout(r,ms)),path=n=>`data/users/${uid}/bdu_${n}`;
+const hash=t=>{let h=2166136261;for(const c of t)h=Math.imul(h^c.charCodeAt(0),16777619);return(h>>>0).toString(36)};
+const record=()=>JSON.parse(JSON.stringify({h:acct.h,save:S,t:Date.now()}));
+function save(){
+  try{localStorage.setItem(acct?'bdu_'+acct.name:'beandash',JSON.stringify(acct?record():S))}catch(e){}
+  if(acct?.sync&&db&&!timer)timer=setTimeout(flush,1500);
+}
+async function flush(){
+  timer=0;if(!acct)return;
+  if(busy){timer=setTimeout(flush,1500);return}
+  busy=true;try{await db.doc(path(acct.name)).set(record())}catch(e){if(acct)acct.sync=false;say('Saved on this device only')}busy=false;
+}
+async function find(name){
+  let rec=null,ok=true;
+  try{rec=JSON.parse(localStorage.getItem('bdu_'+name))}catch(e){}
+  await Promise.race([cloud,wait(6000)]);
+  if(!cloudDone)ok=false;
+  else if(db)try{const snap=await Promise.race([db.doc(path(name)).get(),wait(8000)]);
+    if(!snap||(!snap.exists&&snap.metadata?.fromCache))ok=false;
+    else if(snap.exists){const r=snap.data();if(!rec||r.t>rec.t)rec=r}
+  }catch(e){ok=false}
+  return{rec,ok};
+}
+function loginScreen(){G=null;full(false);P.innerHTML=`<h1>Bean Dash</h1><p>Log in or sign up. Use a made-up password, not a real one.</p><input id="un" maxlength="12" placeholder="Username" autocomplete="username"><input id="pw" type="password" maxlength="20" placeholder="Password" autocomplete="current-password"><br><button class="big" data-a="login">Log in</button><button class="big" data-a="signup">Sign up</button><br><button data-a="home">Play as guest</button>`}
+function enter(){try{localStorage.setItem('bd_last',acct.name)}catch(e){}save();home();say('Hi '+acct.name+'!')}
+function load(name,rec,ok){
+  acct={name,h:rec.h,sync:ok};S=JSON.parse(JSON.stringify({...fresh(),...rec.save}));
+  S.friends=S.friends.map(f=>String(f).replace(/[^\w ]/g,'').slice(0,10));enter();
+}
+async function auth(isNew){
+  const name=document.getElementById('un').value.trim().toLowerCase().replace(/[^a-z0-9_]/g,''),pw=document.getElementById('pw').value;
+  if(name.length<3||pw.length<4)return say('Name: 3+ letters. Password: 4+');
+  if(waiting)return;waiting=true;say('Checking...');
+  const{rec,ok}=await find(name),h=hash(name+':'+pw);waiting=false;
+  if(!document.getElementById('pw'))return;
+  const offline='Can’t reach your save. Try again';
+  if(isNew){
+    if(rec)say('That name is taken');else if(!ok)say(offline);
+    else{acct={name,h,sync:true};enter()}
+  }else if(!rec)say(ok?'No account with that name':offline);
+  else if(rec.h!==h)say('Wrong password');
+  else load(name,rec,ok);
+}
+async function logout(){
+  if(timer){clearTimeout(timer);await flush()}
+  acct=null;try{localStorage.removeItem('bd_last')}catch(e){}
+  S=guest();loginScreen();
+}
+async function boot(){
+  loginScreen();let n=null;try{n=localStorage.getItem('bd_last')}catch(e){}
+  if(!n)return;say('Logging you in...');
+  const{rec,ok}=await find(n);if(rec&&document.getElementById('pw'))load(n,rec,ok);
+}
+const R=n=>Math.random()*n,I=n=>Math.floor(R(n)),D=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const box=(x,y,w,h,c)=>{X.fillStyle=c;X.fillRect(Math.round(x),Math.round(y),w,h)};
+const text=(s,x,y,c='#fff',z=10)=>{X.font=`700 ${z}px 'Pixelify Sans',monospace`;X.textAlign='center';X.fillStyle='#000';X.fillText(s,x+1,y+1);X.fillStyle=c;X.fillText(s,x,y)};
+let G=null,T=0,parts=[],shake=0,keys={},aim=null,msg='',msgT=0;
+const say=s=>{msg=s;msgT=2};
+const burst=(x,y,c,n=12)=>{for(let i=0;i<n;i++)parts.push({x,y,vx:R(100)-50,vy:R(100)-70,l:.4+R(.5),c})};
+const me=()=>({c:S.c,h:S.h});
+
+function bean(x,y,look,o={}){
+  const col=COL[look.c][1],c=col=='rainbow'?`hsl(${T*150%360} 85% 60%)`:col,dark='#1b1430';
+  const run=o.move?Math.sin(T*18):0,s=o.sq??(o.move?run*.07:Math.sin(T*3)*.04);
+  box(x-6,y-1,12,2,'#0004');
+  X.save();X.translate(Math.round(x),Math.round(y-(o.ghost?8+Math.sin(T*4)*3:0)));X.scale((o.dir||1)*(1-s),1+s);
+  if(o.ghost)X.globalAlpha=.45;
+  box(-4,-3+Math.min(0,run)*2,3,3,dark);box(2,-3+Math.min(0,-run)*2,3,3,dark);
+  box(-4,-16,8,1,dark);box(-6,-15,12,12,dark);
+  box(-4,-15,8,1,c);box(-5,-14,10,10,c);box(-5,-6,10,2,'#0003');box(-3,-13,2,2,'#fff8');
+  const eye=(T+x/99)%3<.12?1:3;box(0,-11,2,eye,'#111');box(3,-11,2,eye,'#111');
+  if(look.h==1){box(-5,-17,10,3,'#2f6fed');box(3,-15,5,1,'#2f6fed')}
+  if(look.h==2){box(-3,-18,6,3,'#ff5fa2');box(-2,-21,4,3,'#ffd23f');box(-1,-23,2,2,'#fff')}
+  if(look.h==3){box(-6,-18,12,2,'#555');box(-7,-13,3,5,'#8b5cf6')}
+  if(look.h==4){box(-4,-18,8,3,'#ffd23f');[-4,-1,2].forEach(i=>box(i,-21,2,3,'#ffd23f'))}
+  X.restore();
+}
+
+const MODES={run:'🏃 Coin Run',tag:'🏷️ Tag',mm:'🔍 Murder Mystery',zom:'🧟 Infection',grab:'💰 Coin Grab',met:'☄️ Meteor Dodge'};
+function home(){G=null;full(false);P.innerHTML=`<h1>Bean Dash</h1><p>👤 ${acct?acct.name:'Guest'}　🪙 ${S.coins}　Best run: ${S.best} m</p>`+Object.entries(MODES).map(([v,l])=>`<button class="big" data-a="play" data-v="${v}">${l}</button>`).join('')+`<br><button data-a="mall">🛍️ Bean Mall</button><button data-a="friends">Friends</button><button data-a="codes">Codes</button><button data-a="logout">${acct?'Log out':'Log in'}</button><p><small>${!acct?'Guest progress stays on this device':db&&acct.sync?'☁️ Cloud save on':'Saved on this device only'}</small></p>`}
+function grid(){free=[];for(let i=0;i<MW/CS*MH/CS;i++)free[i]=!solid(i%(MW/CS)*CS+10,(i/(MW/CS)|0)*CS+10)}
+const items=()=>[...COL.map((c,i)=>({id:'c'+i,n:c[0],p:c[2],look:{c:i,h:0},x:70+i%3*80,y:90+(i/3|0)*110})),...HAT.map((h,i)=>({id:'h'+i,n:h[0],p:h[1],look:{c:S.c,h:i},x:450+i%3*80,y:90+(i/3|0)*110}))];
+function mall(){
+  parts=[];aim=null;keys={};full(true);
+  MW=680;MH=300;BU=[];BL=[[286,0,8,105],[286,195,8,105],[386,0,8,105],[386,195,8,105],[318,135,44,22]];grid();
+  G={mode:'mall',t:0,over:false,intro:0,sel:null,pick:[],items:items(),b:[{n:'You',look:me(),x:340,y:220},...[...S.friends,...NAMES].slice(0,4).map((n,i)=>({n,look:{c:(S.c+i+1)%5,h:I(5)},x:[340,200,480,340][i],y:[60,150,150,270][i],tx:null}))]};
+  P.innerHTML=`<button class="big" data-a="act" id="shopbtn" hidden></button><button data-a="home">Leave mall</button>`;
+  say('Walk up to something to buy it');
+}
+function label(){
+  const el=document.getElementById('shopbtn'),it=G.sel;
+  if(!el)return;el.hidden=!it;
+  if(it)el.textContent=S[it.id[0]]==+it.id.slice(1)?`✔ Wearing ${it.n}`:S.own.includes(it.id)?`Wear ${it.n}`:`Buy ${it.n} 🪙${it.p}`;
+}
+function buy(id){
+  const k=id[0],i=+id.slice(1),price=(k=='c'?COL:HAT)[i].at(-1),u=G.b[0];
+  if(!S.own.includes(id)){if(S.coins<price)return say('Not enough coins!');S.coins-=price;S.own.push(id);burst(u.x,u.y-10,'#ffd23f',30)}
+  S[k]=i;save();u.look=me();G.items=items();label();
+}
+function walk(b,sp,dt){
+  let x=!!(keys.d||keys.arrowright)-!!(keys.a||keys.arrowleft),y=!!(keys.s||keys.arrowdown)-!!(keys.w||keys.arrowup);
+  if(aim&&!x&&!y){const dx=aim.x+cam.x-b.x,dy=aim.y+cam.y-b.y+8;if(Math.hypot(dx,dy)>7){x=dx;y=dy}}
+  if(b.stun>0)x=y=0;
+  move(b,x,y,sp,dt);
+}
+function mallUpdate(dt){
+  const u=G.b[0];G.t+=dt;
+  G.b.forEach((b,i)=>{if(i){const[x,y]=wander(b);move(b,x,y,28,dt)}else walk(b,80,dt)});
+  const it=G.items.find(o=>Math.hypot(o.x-u.x,o.y-u.y)<28);
+  if(it?.id!=G.sel?.id){G.sel=it;label()}
+}
+function friends(){P.innerHTML=`<h2>Bot friends</h2><p>Up to 5. They join your games. They’re computer beans, not real people.</p><input id="i" maxlength="10" placeholder="Friend name"><button data-a="add">Add friend</button><div>${S.friends.map((f,i)=>`<button data-a="del" data-v="${i}">${f} ✕</button>`).join('')}</div><button data-a="home">Back</button>`}
+function codes(){P.innerHTML=`<h2>Secret codes</h2><input id="i" placeholder="Type a code"><button data-a="redeem">Redeem</button><p>Try BEAN to start.</p><button data-a="home">Back</button>`}
+function redeem(v){const C={BEAN:100,JELLY:250,CROWN:'h4',RAINBOW:'c5'};
+  if(!Object.hasOwn(C,v))return say('Not a code');
+  if(S.used.includes(v))return say('Already used!');
+  const r=C[v];S.used.push(v);if(typeof r=='number')S.coins+=r;else if(!S.own.includes(r))S.own.push(r);
+  save();say(typeof r=='number'?`+${r} coins!`:'Unlocked! Check the mall');burst(160,90,'#ffd23f',40)}
+
+function full(on){
+  document.body.classList.toggle('play',on);
+  try{const p=on?!document.fullscreenElement&&document.documentElement.requestFullscreen?.():document.fullscreenElement&&document.exitFullscreen();p?.catch?.(()=>{})}catch(e){}
+}
+function fit(){
+  let w=320,h=180;
+  if(G){const r=cv.getBoundingClientRect(),z=Math.min(r.width/240,r.height/180)||1;w=Math.round(r.width/z)||320;h=Math.round(r.height/z)||180}
+  if(cv.width!=w||cv.height!=h){cv.width=w;cv.height=h}
+  W=w;H=h;
+}
+function makeMap(mm){
+  MW=mm?960:560;MH=mm?600:360;BL=[];BU=[];
+  if(mm){
+    for(const x of[320,640])for(let y=0;y<600;y+=200)BL.push([x-8,y,16,70],[x-8,y+130,16,70]);
+    for(const y of[200,400])for(let x=0;x<960;x+=320)BL.push([x,y-8,130,16],[x+190,y-8,130,16]);
+    for(let x=0;x<960;x+=320)for(let y=0;y<600;y+=200){
+      BL.push([x+50+I(40),y+40+I(20),34,16],[x+220+I(30),y+130+I(20),34,16]);
+      BU.push({x:x+260,y:y+55},{x:x+55,y:y+155});
+    }
+  }else for(let x=100;x<500;x+=130)for(let y=120;y<300;y+=110)BL.push([x+I(20),y+I(20),34,14]);
+  grid();
+}
+function spot(){let x,y;do{x=R(MW);y=R(MH)}while(solid(x,y));return{x,y}}
+function start(mode){
+  parts=[];aim=null;keys={};msgT=0;full(true);
+  G={mode,t:0,coins:0,over:false,intro:0};
+  if(mode=='run')Object.assign(G,{y:150,vy:0,jumps:0,obs:[],coin:[],next:1,dist:0,tip:'Tap to jump. Tap again to double jump!'});
+  else{
+    const mm=mode=='mm',n=mm?8:6;makeMap(mm);
+    const names=[...S.friends,...NAMES].slice(0,n-1);
+    G.b=[{n:'You',look:me()},...names.map((n,i)=>({n,look:{c:(S.c+i+1)%5,h:I(5)}}))];
+    const spots=mm?[4,0,2,6,8,1,7,3].map(i=>[160+i%3*320,100+(i/3|0)*200]):[0,2,3,5,1,4].map(i=>[60+i%3*220,80+(i/3|0)*200]);
+    G.b.forEach((b,i)=>Object.assign(b,{x:spots[i][0],y:spots[i][1],tx:null,cd:mm?8:3,safe:0,stun:0}));
+    G.b[0].cd=0;
+    G.pick=[...Array(mm?40:12)].map(spot);
+    G.left=mm?90:45;G.intro=3;
+    if(mode=='tag'){G.it=G.b[1+I(5)];say(G.it.n+' is IT!');G.tip='Don’t be IT when time runs out'}
+    else if(mode=='mm'){const o=[...G.b].sort(()=>R(1)-.5),u=G.b[0];G.k=o[0];G.s=o[1];G.alert=false;
+      say(G.k==u?'You are the MURDERER':G.s==u?'You are the SHERIFF':'You are INNOCENT');
+      G.tip=G.k==u?'Bonk when nobody is looking':G.s==u?'Find the murderer, then zap':'Hide in bushes and stay alive'}
+    else if(mode=='zom'){const z=G.b[1+I(5)];z.z=true;z.look={c:2,h:0};say(z.n+' is infected!');G.tip='Stay away from green beans'}
+    else if(mode=='grab'){G.b.forEach(b=>b.sc=0);G.pick=[...Array(20)].map(spot);say('Coin Grab!');G.tip='Collect more than everyone'}
+    else{G.rocks=[];G.next=1;say('Meteor Dodge!');G.tip='Get out of the red circles'}
+  }
+  const act=mode=='run'?'Jump':mode=='mm'&&G.b[0]==G.k?'Bonk':mode=='mm'&&G.b[0]==G.s?'Zap':'';
+  P.innerHTML=(act?`<button class="big" data-a="act">${act}</button>`:'')+`<button data-a="home">Menu</button>`;
+}
+const near=(b,range)=>G.b.filter(o=>o!=b&&!o.out&&D(b,o)<range&&clear(b,o)).sort((p,q)=>D(b,p)-D(b,q))[0];
+function act(){
+  if(!G||G.over||G.quiz||G.intro>0)return;
+  if(G.mode=='run'){if(G.jumps<2){G.vy=-230;G.jumps++;burst(50,G.y,'#fff',6)}return}
+  if(G.mode=='mall'){if(G.sel)buy(G.sel.id);return}
+  const u=G.b[0];
+  if(G.mode!='mm'||u.cd>0||(u!=G.k&&u!=G.s))return;
+  const v=near(u,u==G.k?20:70);
+  if(!v)return say('Get closer!');
+  u.cd=u==G.k?4:3;strike(u,v);
+}
+function strike(a,v){
+  const u=G.b[0],k=G.k,s=G.s,saw=u==a||u==v||sees(u,v);
+  v.out=true;v.move=false;shake=saw?.3:0;burst(v.x,v.y-8,a==k?'#b98cff':'#ffe14d',24);
+  if(a==k){
+    say(saw?v.n+' got bonked!':'Someone got bonked...');
+    G.b.forEach(o=>{if(o!=k&&!o.out&&sees(o,v)&&sees(o,k)){o.knows=true;if(o==s){G.alert=true;s.cd=Math.max(s.cd,1.5)}if(o==u)say('You saw it! '+k.n+' did it!')}});
+    if(u==k)say(G.b.some(o=>o.knows&&!o.out)?'Someone saw you!':'Sneaky! Nobody saw');
+  }else if(v!=k){a.out=true;say('Wrong bean!')}
+  if(k.out)end(u!=k,u==k?'You got caught!':'Caught! It was '+k.n);
+  else if(u.out)end(false,'You’re out! The murderer was '+k.n);
+  else if(G.b.every(b=>b==k||b.out))end(u==k,u==k?'You got everyone!':k.n+' got everyone!');
+}
+function end(win,why){
+  if(G.over)return;G.over=true;
+  const run=G.mode=='run',c=run?G.coins:win?50:10;
+  if(!run)S.coins+=c;save();
+  if(win)for(let i=0;i<7;i++)burst(40+R(240),40+R(60),`hsl(${R(360)} 90% 60%)`,20);
+  P.innerHTML=`<h2>${win?(run?'🎉 New best!':'🎉 You win!'):'Game over'}</h2><p>${why}<br>+${c} coins</p><button class="big" data-a="play" data-v="${G.mode}">Play again</button><button class="big" data-a="home">Menu</button>`;
+}
+
+const solid=(x,y)=>x<14||x>MW-14||y<22||y>MH-14||BL.some(([a,b,w,h])=>x>a-5&&x<a+w+5&&y>b&&y<b+h+6);
+function move(b,dx,dy,sp,dt){
+  const d=Math.hypot(dx,dy);b.move=d>1;if(!b.move)return;
+  const nx=b.x+dx/d*sp*dt,ny=b.y+dy/d*sp*dt;let ok=false;
+  if(!solid(nx,b.y)){b.x=nx;ok=Math.abs(dx/d)>.3}
+  if(!solid(b.x,ny)){b.y=ny;ok=ok||Math.abs(dy/d)>.3}
+  if(!ok)b.tx=null;
+  if(Math.abs(dx)>2)b.dir=dx<0?-1:1;
+}
+const hidden=b=>!b.move&&BU.some(p=>Math.hypot(p.x-b.x,p.y-b.y)<18);
+function clear(a,b){const n=D(a,b)/6|0;for(let i=1;i<n;i++){const x=a.x+(b.x-a.x)*i/n,y=a.y+(b.y-a.y)*i/n;if(BL.some(([p,q,w,h])=>x>p&&x<p+w&&y>q&&y<q+h))return false}return true}
+const sees=(a,b)=>D(a,b)<140&&clear(a,b)&&(!hidden(b)||D(a,b)<26);
+function steer(b,t){
+  if(D(b,t)<30&&clear(b,t))return[t.x-b.x,t.y-b.y];
+  const n=MW/CS,cell=p=>(p.y/CS|0)*n+(p.x/CS|0),s=cell(b),g=cell(t),prev={[g]:g},q=[g];
+  for(let h=0;h<q.length;h++){const c=q[h];
+    if(c==s){const m=prev[c];return[m%n*CS+10-b.x,(m/n|0)*CS+10-b.y]}
+    for(const m of[c+1,c-1,c+n,c-n])if(prev[m]===undefined&&(free[m]||m==s)){prev[m]=c;q.push(m)}}
+  b.tx=null;return[0,0];
+}
+function wander(b){
+  if(b.tx==null||Math.hypot(b.tx-b.x,b.ty-b.y)<16){const p=spot();b.tx=p.x;b.ty=p.y}
+  return steer(b,{x:b.tx,y:b.ty});
+}
+const flee=(b,f)=>{const x=b.x-f.x,y=b.y-f.y;return solid(b.x+Math.sign(x)*12,b.y+Math.sign(y)*12)?wander(b):[x,y]};
+const closest=(b,l)=>l.sort((p,q)=>D(b,p)-D(b,q))[0];
+function think(b){
+  if(G.mode=='zom'){
+    if(b.stun>0)return[0,0];
+    const v=closest(b,G.b.filter(o=>!o.z!=!b.z));
+    return!v?wander(b):b.z?steer(b,v):D(b,v)<80?flee(b,v):wander(b);
+  }
+  if(G.mode=='grab'){const c=closest(b,[...G.pick]);return c?steer(b,c):wander(b)}
+  if(G.mode=='met'){const r=G.rocks.find(r=>r.t<.55&&D(b,r)<r.r+8);return r?flee(b,r):wander(b)}
+  if(G.mode=='tag'){
+    if(b.stun>0)return[0,0];
+    if(b==G.it){const v=G.b.filter(o=>o!=b&&!o.safe).sort((p,q)=>D(b,p)-D(b,q))[0];return v?steer(b,v):wander(b)}
+    return D(b,G.it)<80?flee(b,G.it):wander(b);
+  }
+  const k=G.k,s=G.s;
+  if(b==k){
+    const v=G.b.filter(o=>o!=k&&!o.out&&sees(k,o)).sort((p,q)=>D(k,p)-D(k,q))[0];
+    if(!v||b.cd>0)return wander(b);
+    if(D(k,v)<16&&(G.left<35||!G.b.some(o=>o!=k&&o!=v&&!o.out&&sees(o,v)))){b.cd=9;strike(k,v)}
+    return steer(b,v);
+  }
+  if(b==s&&G.alert&&sees(s,k)){if(D(s,k)<70&&b.cd<=0){b.cd=3;strike(s,k)}return steer(b,k)}
+  if(b.knows){
+    if(sees(b,k)&&D(b,k)<60&&b!=s)return flee(b,k);
+    if(!G.alert&&!s.out){
+      if(D(b,s)<45){G.alert=true;s.cd=1.5;say(s==G.b[0]?b.n+' says it’s '+k.n+'!':k==G.b[0]?'Someone told the sheriff!':'The sheriff knows...')}
+      return steer(b,s)}
+  }
+  return wander(b);
+}
+function update(dt){
+  if(G.over)return;
+  if(G.mode=='mall')return mallUpdate(dt);
+  if(G.intro>0){G.intro-=dt;return}
+  G.t+=dt;
+  if(G.mode=='run'){
+    const sp=Math.min(W<280?140:200,85+G.t*2.5),air=G.y<150;G.dist+=sp*dt;
+    G.vy+=650*dt;G.y=Math.min(150,G.y+G.vy*dt);
+    if(G.y==150){if(air){burst(50,150,'#d8c9a3',8);G.land=.15}G.vy=0;G.jumps=0}
+    G.land-=dt;G.next-=dt;
+    if(G.next<=0){G.next=1.1+R(.9);const h=9+I(14);G.obs.push({x:W+20,h,w:8+I(8)});for(let i=-1;i<2;i++)G.coin.push({x:W+20+i*16,y:128-h+Math.abs(i)*7})}
+    G.coin.forEach(c=>{c.x-=sp*dt;if(Math.abs(c.x-50)<9&&Math.abs(c.y-G.y+8)<12){c.got=true;G.coins++;S.coins++;burst(c.x,c.y,'#ffd23f',6)}});
+    G.coin=G.coin.filter(c=>!c.got&&c.x>-10);
+    G.obs.forEach(o=>o.x-=sp*dt);G.obs=G.obs.filter(o=>o.x>-20);
+    if(G.obs.some(o=>Math.abs(o.x-50)<o.w/2+4&&G.y>150-o.h+2)){
+      const m=G.dist/10|0,win=m>S.best;if(win)S.best=m;shake=.4;burst(50,G.y-8,COL[S.c][2]?'#fff':'#e5484d',30);end(win,`You ran ${m} m`)}
+    return;
+  }
+  G.left-=dt;const u=G.b[0];
+  G.b.forEach((b,i)=>{
+    b.cd-=dt;b.safe=Math.max(0,b.safe-dt);b.stun-=dt;
+    if(b.out||G.over)return;
+    if(i){const[x,y]=think(b);move(b,x,y,b==G.it||b.z?58:48,dt);return}
+    walk(b,72,dt);
+  });
+  if(G.mode=='grab')G.pick=G.pick.map(c=>{const b=G.b.find(b=>D(b,c)<10);if(!b)return c;b.sc++;if(b==u){S.coins++;save()}burst(c.x,c.y,'#ffd23f',6);return spot()});
+  else G.pick=G.pick.filter(c=>{if(Math.hypot(c.x-u.x,c.y-u.y)>10)return true;S.coins++;G.coins++;save();burst(c.x,c.y,'#ffd23f',6);return false});
+  if(G.over)return;
+  if(G.mode=='tag'){const it=G.it,v=it.stun>0?null:G.b.find(o=>o!=it&&!o.safe&&D(it,o)<11);
+    if(v){G.it=v;it.safe=1.8;v.stun=1;shake=.2;burst(v.x,v.y-8,'#ff5555',20);say(v==u?'You’re IT!':v.n+' is IT!')}}
+  if(G.mode=='zom'){
+    G.b.forEach(z=>{if(z.z&&!(z.stun>0))G.b.forEach(o=>{if(!o.z&&D(z,o)<11){o.z=true;o.stun=1;o.look={c:2,h:o.look.h};burst(o.x,o.y-8,'#7dff6b',20);say(o==u?'You’re infected!':o.n+' got infected!')}})});
+    if(u.z)end(false,'You got infected!');
+  }
+  if(G.mode=='met'){
+    G.next-=dt;
+    if(G.next<=0){G.next=Math.max(.25,.8-G.t*.012);const al=G.b.filter(b=>!b.out),t=R(1)<.5?al[I(al.length)]:spot();G.rocks.push({x:t.x,y:t.y,r:24,t:1.3})}
+    G.rocks.forEach(r=>{r.t-=dt;if(r.t<=0){burst(r.x,r.y,'#ff8a3d',24);shake=.2;G.b.forEach(b=>{if(!b.out&&D(b,r)<r.r){b.out=true;b.move=false}})}});
+    G.rocks=G.rocks.filter(r=>r.t>0);
+    if(u.out)end(false,'A meteor got you!');
+    else if(G.b.every(b=>b==u||b.out))end(true,'Last bean standing!');
+  }
+  if(G.left<=0){
+    if(G.mode=='tag')end(G.it!=u,G.it==u?'You were IT when time ran out':G.it.n+' was IT at the end');
+    else if(G.mode=='zom')end(true,'You survived the infection!');
+    else if(G.mode=='met')end(true,'You survived!');
+    else if(G.mode=='grab'){const top=Math.max(...G.b.slice(1).map(b=>b.sc));end(u.sc>=top,`You got ${u.sc}. The best bot got ${top}.`)}
+    else end(u!=G.k,u==G.k?'Time ran out!':'You survived! The murderer was '+G.k.n)}
+}
+
+function scene(off){
+  box(-4,-600,W+8,790,'#6ec6ff');box(W-52,30,18,18,'#ffe86b');
+  for(let i=0;i<5;i++){const x=((i*97-off*.15)%485+485)%485-40;box(x,38+i%2*18,28,7,'#fff');box(x+6,33+i%2*18,14,5,'#fff')}
+  for(let i=0;i<8;i++){const x=((i*70-off*.4)%560+560)%560-60;for(let j=0;j<6;j++)box(x+30-j*7,114+j*6,14+j*14,6,i%2?'#3fa66b':'#57bd7c')}
+  box(-4,150,W+8,70,'#8b5a2b');box(-4,150,W+8,6,'#4cc95f');
+  for(let x=-(off%24);x<W+4;x+=24){box(x,164,9,4,'#6e4520');box(x+12,190,9,4,'#6e4520')}
+}
+function sparks(dt){
+  parts.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=160*dt;p.l-=dt;box(p.x,p.y,2,2,p.c)});
+  parts=parts.filter(p=>p.l>0);
+}
+function decor(){
+  text('Colors',150,34,'#ff9ed2',16);text('Hats',530,34,'#8fc0ff',16);text('Bean Mall',340,34,'#ffd23f',14);
+  box(322,128,36,9,'#4de1ff');for(let i=0;i<9;i++)box(340+Math.sin(T*3+i*1.4)*14,134-((T*30+i*5)%30),2,3,'#d6f8ff');
+  G.items.forEach(it=>{
+    box(it.x-15,it.y-2,30,9,G.sel?.id==it.id?'#ffd23f':'#4b3b7b');
+    bean(it.x,it.y,it.look);
+    text(S.own.includes(it.id)?'Owned':'🪙'+it.p,it.x,it.y+18,'#fff',8)});
+}
+function arena(dt){
+  const u=G.b[0],mm=G.mode=='mm';
+  cam.x=MW<W?(MW-W)/2:Math.max(0,Math.min(MW-W,u.x-W/2));
+  cam.y=MH<H?(MH-H)/2:Math.max(0,Math.min(MH-H+40,u.y-H/2));
+  box(-4,-4,W+8,H+8,'#100c1c');
+  X.save();X.translate(-Math.round(cam.x),-Math.round(cam.y));
+  box(0,0,MW,MH,mm?'#5a4a6e':G.mode=='mall'?'#8d7fc0':'#2c6e57');
+  for(let x=0;x<MW;x+=20)for(let y=0;y<MH;y+=20)if((x+y)/20%2)box(x,y,20,20,'#ffffff12');
+  BL.forEach(([a,b,w,h])=>{box(a,b+h,w,5,'#0004');box(a,b,w,h,'#a8703a');box(a,b,w,3,'#d49a55')});
+  G.pick.forEach(c=>{box(c.x-3,c.y-3,6,6,'#ffd23f');box(c.x-1,c.y-2,1,4,'#fff')});
+  if(G.mode=='mall')decor();
+  G.rocks?.forEach(r=>{X.fillStyle='#ff3d3d55';X.strokeStyle='#ff3d3d';X.beginPath();X.arc(r.x,r.y,r.r,0,7);X.stroke();X.beginPath();X.arc(r.x,r.y,r.r*Math.max(.1,1-r.t/1.3),0,7);X.fill();box(r.x-5,r.y-5-r.t*130,10,10,'#ff8a3d');box(r.x-2,r.y-13-r.t*130,4,8,'#ffd23f')});
+  [...G.b].sort((a,b)=>a.y-b.y).forEach(b=>{
+    if(mm&&b!=u&&!sees(u,b))return;
+    const it=G.mode=='tag'&&b==G.it;
+    if(it){box(b.x-9,b.y-2,18,4,'#ff4d4d');text('IT!',b.x,b.y-27-Math.abs(Math.sin(T*6))*4,'#ff6b6b',11)}
+    if(b.z)box(b.x-9,b.y-2,18,4,'#7dff6b');
+    bean(b.x,b.y,b.look,{move:b.move&&!b.out&&!G.over,dir:b.dir,ghost:b.out});
+    if(!it)text(b.n+(G.mode=='grab'?' '+b.sc:''),b.x,b.y-24,b==u?'#ffe86b':'#fff',8);
+    if(mm&&b==G.s&&b==u)text('★',b.x+14,b.y-10,'#ffe14d');
+    if(mm&&b==G.k&&!b.out&&((u==G.s&&G.alert)||u.knows))text('!',b.x,b.y-33,'#ff6b6b',14);
+  });
+  BU.forEach(p=>{box(p.x-15,p.y-10,30,13,'#2f9e4fdd');box(p.x-9,p.y-16,18,7,'#3fbf65dd');box(p.x-6,p.y-7,3,3,'#8be08f')});
+  sparks(dt);X.restore();
+  if(mm){
+    const x=u.x-cam.x,y=u.y-8-cam.y,g=X.createRadialGradient(x,y,45,x,y,135);
+    g.addColorStop(0,'#0b071400');g.addColorStop(1,'#0b0714f5');X.fillStyle=g;X.fillRect(-4,-4,W+8,H+8);
+    if(hidden(u))text('Hidden',x,y+20,'#8be08f',9);
+  }
+  const mx=W-66,my=22,z=60/MW;
+  box(mx,my,60,MH*z,'#000a');
+  BL.forEach(([a,b,w,h])=>box(mx+a*z,my+b*z,Math.max(1,w*z),Math.max(1,h*z),'#a8703a'));
+  if(G.it)box(mx+G.it.x*z-1,my+G.it.y*z-1,3,3,'#ff4d4d');
+  box(mx+u.x*z-1,my+u.y*z-1,3,3,'#ffe86b');
+}
+function draw(dt){
+  X.save();if(shake>0)X.translate(I(5)-2,I(5)-2);
+  if(!G){
+    scene(T*30);
+    S.friends.forEach((f,i)=>{const x=[95,225,55,265,25][i];bean(x,150,{c:(S.c+i+1)%5,h:0},{move:true});text(f,x,126,'#fff',8)});
+    X.save();X.translate(160,150);X.scale(3,3);bean(0,0,me(),{move:true});X.restore();
+    sparks(dt);
+  }else if(G.mode=='run'){
+    X.save();X.translate(0,H-210);
+    scene(G.dist);
+    G.obs.forEach(o=>{box(o.x-o.w/2-1,149-o.h,o.w+2,o.h+1,'#1b1430');box(o.x-o.w/2,150-o.h,o.w,o.h,'#d4893a');box(o.x-o.w/2,150-o.h,o.w,3,'#f2b866')});
+    G.coin.forEach(c=>{const w=Math.max(2,Math.abs(Math.sin(T*6+c.x/30))*8|0);box(c.x-w/2,c.y-4,w,8,'#ffd23f');box(c.x-1,c.y-2,1,4,'#fff')});
+    if(S.friends[0]){bean(22,150-Math.abs(Math.sin(T*4))*(G.obs.some(o=>Math.abs(o.x-22)<30)?30:0),{c:(S.c+1)%5,h:0},{move:true});text(S.friends[0],22,114,'#fff',8)}
+    if(!G.over)bean(50,G.y,me(),{move:G.y==150,sq:G.y<150?Math.min(.22,Math.abs(G.vy)/1100):G.land>0?-.25:undefined});
+    sparks(dt);X.restore();
+    if(G.t<4&&!G.over)text(G.tip,W/2,48,'#fff',10);
+  }else arena(dt);
+  if(G){
+    text('🪙 '+S.coins,W-30,15);
+    text(G.mode=='run'?(G.dist/10|0)+' m':G.mode=='mall'?'Bean Mall':Math.max(0,Math.ceil(G.left))+'s'+(G.mode=='mm'||G.mode=='met'?'  '+G.b.filter(b=>!b.out).length+' beans':''),W/2,15);
+  }
+  if(G&&G.intro>0){text(msg,W/2,H*.3,'#ffe86b',16);text(G.tip,W/2,H*.3+16,'#fff',10)}
+  else if(msgT>0)text(msg,W/2,35,'#ffe86b',12);
+  X.restore();
+}
+
+P.addEventListener('click',e=>{
+  const el=e.target.closest('[data-a]');if(!el)return;
+  const{a,v}=el.dataset,i=document.getElementById('i');
+  if(a=='play')start(v);else if(a=='home')home();else if(a=='mall')mall();else if(a=='login')auth(false);else if(a=='signup')auth(true);else if(a=='logout')logout();
+  else if(a=='friends')friends();else if(a=='codes')codes();
+  else if(a=='add'){const n=i.value.replace(/[^\w ]/g,'').trim().slice(0,10);if(n&&S.friends.length<5){S.friends.push(n);save();say(n+' joined!')}friends()}
+  else if(a=='del'){S.friends.splice(+v,1);save();friends()}
+  else if(a=='redeem')redeem(i.value.trim().toUpperCase());
+  else if(a=='act'&&e.detail==0)act();
+});
+P.addEventListener('pointerdown',e=>{if(e.target.dataset.a=='act')act()});
+addEventListener('keydown',e=>{
+  if(!G||e.target.tagName=='INPUT')return;
+  const k=e.key.toLowerCase();if(k==' '||k.startsWith('arrow'))e.preventDefault();
+  keys[k]=true;
+  if(e.repeat)return;
+  if(k==' '||(G.mode=='run'&&(k=='w'||k=='arrowup')))act();
+});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+const pt=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width*W,y:(e.clientY-r.top)/r.height*H}};
+cv.onpointerdown=e=>{if(!G)return;cv.setPointerCapture(e.pointerId);aim=pt(e);if(G.mode=='run')act()};
+cv.onpointermove=e=>{if(aim)aim=pt(e)};
+cv.onpointerup=cv.onpointercancel=()=>aim=null;
+
+P.addEventListener('keydown',e=>{if(e.key=='Enter'&&e.target.id=='pw')auth(false)});
+addEventListener('visibilitychange',()=>{if(document.hidden&&timer){clearTimeout(timer);flush()}});
+let last=0;
+function loop(ms){
+  const dt=Math.min(.05,(ms-last)/1000||0);last=ms;T+=dt;msgT-=dt;shake-=dt;
+  fit();if(G)update(dt);
+  draw(dt);requestAnimationFrame(loop);
+}
+boot();requestAnimationFrame(loop);
+</script>
